@@ -27,6 +27,8 @@ import (
 
 	"k8s.io/mount-utils"
 
+	"github.com/longhorn/go-lvm-helper/pkg/lvm"
+
 	commonnet "github.com/longhorn/go-common-libs/net"
 	engineutil "github.com/longhorn/longhorn-engine/pkg/util"
 	spdk "github.com/longhorn/longhorn-spdk-engine/pkg/spdk"
@@ -72,9 +74,13 @@ func StartCmd() *cli.Command {
 				Name:  "spdk-enabled",
 				Usage: "enable SPDK support",
 			},
+			&cli.BoolFlag{
+				Name:  "local-data-engine-enabled",
+				Usage: "enable the LVM-backed local data engine",
+			},
 			&cli.StringFlag{
 				Name:  "ip-family",
-				Usage: "select the IP family for all instance listeners (empty, ipv4, or ipv6)",
+				Usage: "select the IP family of the V2 data engine instance addresses (empty, ipv4, or ipv6)",
 			},
 		},
 		Action: func(_ context.Context, c *cli.Command) error {
@@ -84,18 +90,6 @@ func StartCmd() *cli.Command {
 			}
 			return err
 		},
-	}
-}
-func parseIPFamily(value string) (commonnet.IPFamily, error) {
-	switch value {
-	case "":
-		return commonnet.IPFamilyUnspecified, nil
-	case string(commonnet.IPFamilyIPv4):
-		return commonnet.IPFamilyIPv4, nil
-	case string(commonnet.IPFamilyIPv6):
-		return commonnet.IPFamilyIPv6, nil
-	default:
-		return commonnet.IPFamilyUnspecified, errors.Errorf("invalid IP family %q: must be empty, ipv4, or ipv6", value)
 	}
 }
 
@@ -160,9 +154,9 @@ func unfreezeFilesystems() error {
 }
 
 func start(c *cli.Command) (err error) {
-	ipFamily, err := parseIPFamily(c.String("ip-family"))
+	ipFamily, err := commonnet.ParseIPFamily(c.String("ip-family"))
 	if err != nil {
-		return err
+		return errors.Wrap(err, "invalid --ip-family: must be empty, ipv4, or ipv6")
 	}
 
 	listen := c.String("listen")
@@ -170,6 +164,8 @@ func start(c *cli.Command) (err error) {
 	processPortRange := c.String("port-range")
 	spdkPortRange := c.String("spdk-port-range")
 	spdkEnabled := c.Bool("spdk-enabled")
+	localDataEngineEnabled := c.Bool("local-data-engine-enabled")
+
 	defer func() {
 		if spdkEnabled {
 			logrus.Infof("Stopping spdk_tgt daemon")
@@ -181,6 +177,16 @@ func start(c *cli.Command) (err error) {
 
 	if err := util.SetUpLogger(logsDir); err != nil {
 		return err
+	}
+	if localDataEngineEnabled {
+		if err := lvm.InitializeDevicesFile(); err != nil {
+			return errors.Wrap(err, "failed to initialize local data engine")
+		}
+		// Before any gRPC server serves: the manager must never observe a
+		// running instance manager whose attached LVs are still inactive.
+		if err := lvm.ActivateAttachedLogicalVolumes(lvm.NewExecutor()); err != nil {
+			logrus.WithError(err).Warn("Failed to reactivate every attached local replica after start")
+		}
 	}
 
 	if !spdkEnabled {
@@ -230,17 +236,18 @@ func start(c *cli.Command) (err error) {
 	spdkClientAddr := toClientAddress(addresses[types.SpdkGrpcService])
 
 	// Start disk server
-	diskGRPCServer, diskGRPCListener, err := setupDiskGRPCServer(ctx, addresses[types.DiskGrpcService], spdkClientAddr, spdkEnabled, serverTLSConfig, clientTLSConfig)
+	diskGRPCServer, diskGRPCListener, err := setupDiskGRPCServer(ctx, addresses[types.DiskGrpcService], spdkClientAddr, spdkEnabled, localDataEngineEnabled, serverTLSConfig, clientTLSConfig)
 	if err != nil {
 		logrus.WithError(err).Errorf("Failed to setup %s", types.DiskGrpcService)
 		return err
 	}
 	servers[types.DiskGrpcService] = diskGRPCServer
 	listeners[types.DiskGrpcService] = diskGRPCListener
+
 	// Start instance server
 	instanceGRPCServer, instanceRPCListener, err := setupInstanceGRPCServer(ctx, logsDir,
 		addresses[types.InstanceGrpcService], toClientAddress(addresses[types.ProcessManagerGrpcService]),
-		spdkClientAddr, serverTLSConfig, clientTLSConfig, spdkEnabled)
+		spdkClientAddr, serverTLSConfig, clientTLSConfig, spdkEnabled, localDataEngineEnabled)
 	if err != nil {
 		logrus.WithError(err).Errorf("Failed to set up %s", types.InstanceGrpcService)
 		return err
@@ -384,8 +391,8 @@ func toClientAddress(serverAddr string) string {
 	return net.JoinHostPort(host, port)
 }
 
-func setupDiskGRPCServer(ctx context.Context, listen, spdkServiceAddress string, spdkEnabled bool, serverTLSConfig, clientTLSConfig *tls.Config) (*grpc.Server, net.Listener, error) {
-	srv, err := disk.NewServer(ctx, spdkEnabled, spdkServiceAddress, clientTLSConfig)
+func setupDiskGRPCServer(ctx context.Context, listen, spdkServiceAddress string, spdkEnabled, localDataEngineEnabled bool, serverTLSConfig, clientTLSConfig *tls.Config) (*grpc.Server, net.Listener, error) {
+	srv, err := disk.NewServer(ctx, spdkEnabled, spdkServiceAddress, clientTLSConfig, localDataEngineEnabled)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -486,8 +493,8 @@ func setupProcessManagerGRPCServer(ctx context.Context, portRange, logsDir, list
 	return srv, grpcServer, grpcListener, nil
 }
 
-func setupInstanceGRPCServer(ctx context.Context, logsDir, listen, processManagerServiceAddress, spdkServiceAddress string, serverTLSConfig, clientTLSConfig *tls.Config, spdkEnabled bool) (*grpc.Server, net.Listener, error) {
-	srv, err := instance.NewServer(ctx, logsDir, processManagerServiceAddress, spdkServiceAddress, clientTLSConfig, spdkEnabled)
+func setupInstanceGRPCServer(ctx context.Context, logsDir, listen, processManagerServiceAddress, spdkServiceAddress string, serverTLSConfig, clientTLSConfig *tls.Config, spdkEnabled, localDataEngineEnabled bool) (*grpc.Server, net.Listener, error) {
+	srv, err := instance.NewServer(ctx, logsDir, processManagerServiceAddress, spdkServiceAddress, clientTLSConfig, spdkEnabled, localDataEngineEnabled)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -96,8 +96,9 @@ func testV1PreservesPortArgs(t *testing.T, replace bool) {
 			wantArgs: func(int32) []string { return []string{"base"} },
 		},
 		{
-			name:     "reserved ports without templates",
-			wantArgs: func(int32) []string { return []string{"base"} },
+			name:      "reserved ports without templates",
+			portCount: 2,
+			wantArgs:  func(int32) []string { return []string{"base"} },
 		},
 		{
 			name:      "explicit host and nonstandard argument",
