@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
+
 	commonnet "github.com/longhorn/go-common-libs/net"
 
 	"github.com/longhorn/longhorn-instance-manager/pkg/types"
@@ -319,42 +321,41 @@ func TestSetupSPDKGRPCServer_WithTLS(t *testing.T) {
 	}()
 }
 
-// TestParseIPFamily covers the values that the daemon accepts for
-// --ip-family. The start command parses the flag with commonnet.ParseIPFamily.
-func TestParseIPFamily(t *testing.T) {
+// TestStartCmd makes sure that the daemon action rejects an invalid
+// --ip-family before the logger setup, which is the first step with a side
+// effect. The logs directory is below a regular file, so the logger setup
+// fails with a different error when start accepts the family.
+func TestStartCmd(t *testing.T) {
+	logger := logrus.StandardLogger()
+	exitFunc := logger.ExitFunc
+	t.Cleanup(func() { logger.ExitFunc = exitFunc })
+
 	tests := []struct {
-		name   string
-		value  string
-		family commonnet.IPFamily
-		valid  bool
+		name         string
+		value        string
+		wantErr      string
+		wantExitCode int
 	}{
-		{name: "empty", value: "", family: commonnet.IPFamilyUnspecified, valid: true},
-		{name: "ipv4", value: "ipv4", family: commonnet.IPFamilyIPv4, valid: true},
-		{name: "ipv6", value: "ipv6", family: commonnet.IPFamilyIPv6, valid: true},
-		{name: "mixed case ipv4", value: "IPv4", family: commonnet.IPFamilyIPv4, valid: true},
-		{name: "upper case ipv6", value: "IPV6", family: commonnet.IPFamilyIPv6, valid: true},
-		{name: "unknown", value: "ipv3", valid: false},
-		{name: "dual stack", value: "ipv4,ipv6", valid: false},
+		{name: "unknown family", value: "ipv3", wantErr: "invalid --ip-family", wantExitCode: 1},
+		{name: "two families", value: "ipv4,ipv6", wantErr: "invalid --ip-family", wantExitCode: 1},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			family, err := commonnet.ParseIPFamily(test.value)
-			if test.valid {
-				if err != nil {
-					t.Fatalf("ParseIPFamily(%q) returned an error: %v", test.value, err)
-				}
-				if family != test.family {
-					t.Fatalf("ParseIPFamily(%q) = %q, want %q", test.value, family, test.family)
-				}
-				return
+			exitCode := 0
+			logger.ExitFunc = func(code int) { exitCode = code }
+
+			blocker := filepath.Join(t.TempDir(), "file")
+			if err := os.WriteFile(blocker, nil, 0600); err != nil {
+				t.Fatal(err)
 			}
 
-			if err == nil {
-				t.Fatalf("ParseIPFamily(%q) succeeded, want an error", test.value)
+			err := StartCmd().Run(t.Context(), []string{"daemon", "--ip-family", test.value, "--logs-dir", filepath.Join(blocker, "logs")})
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("StartCmd with --ip-family %q returned error %v, want an error with %q", test.value, err, test.wantErr)
 			}
-			if family != commonnet.IPFamilyUnspecified {
-				t.Fatalf("ParseIPFamily(%q) returned family %q on error", test.value, family)
+			if exitCode != test.wantExitCode {
+				t.Fatalf("StartCmd with --ip-family %q exit code = %d, want %d", test.value, exitCode, test.wantExitCode)
 			}
 		})
 	}

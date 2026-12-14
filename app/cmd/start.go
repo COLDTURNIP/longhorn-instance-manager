@@ -154,11 +154,6 @@ func unfreezeFilesystems() error {
 }
 
 func start(c *cli.Command) (err error) {
-	ipFamily, err := commonnet.ParseIPFamily(c.String("ip-family"))
-	if err != nil {
-		return errors.Wrap(err, "invalid --ip-family: must be empty, ipv4, or ipv6")
-	}
-
 	listen := c.String("listen")
 	logsDir := c.String("logs-dir")
 	processPortRange := c.String("port-range")
@@ -174,6 +169,11 @@ func start(c *cli.Command) (err error) {
 			}
 		}
 	}()
+
+	ipFamily, err := commonnet.ParseIPFamily(c.String("ip-family"))
+	if err != nil {
+		return errors.Wrap(err, "invalid --ip-family: must be empty, ipv4, or ipv6")
+	}
 
 	if err := util.SetUpLogger(logsDir); err != nil {
 		return err

@@ -242,10 +242,16 @@ func startPortArgsProcessManager(t *testing.T) (*process.Manager, string, func()
 	}
 	server := grpc.NewServer()
 	rpc.RegisterProcessManagerServiceServer(server, manager)
-	go func() { _ = server.Serve(listener) }()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.Serve(listener) }()
 	cleanup := func() {
 		defer cancel()
-		defer server.Stop()
+		defer func() {
+			server.Stop()
+			if err := <-serveErr; err != nil {
+				t.Errorf("process manager gRPC server failed: %v", err)
+			}
+		}()
 		if _, err := manager.ProcessGet(ctx, &rpc.ProcessGetRequest{Name: "engine"}); status.Code(err) == codes.NotFound {
 			return
 		}
@@ -291,7 +297,7 @@ func testV1PreservesPortArgs(t *testing.T, replace bool) {
 			wantArgs: func(port int32) []string { return []string{"base", "--listen", fmt.Sprintf("[::]:%d", port)} },
 		},
 		{
-			name:      "caller IPv4 wildcard template",
+			name:      "caller unspecified wildcard template",
 			portCount: 1, portArgs: []string{"--listen,:"},
 			wantArgs: func(port int32) []string { return []string{"base", "--listen", fmt.Sprintf(":%d", port)} },
 		},
@@ -360,6 +366,17 @@ func testV1PreservesPortArgs(t *testing.T, replace bool) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if got := response.Spec.PortCount; got != test.portCount {
+				t.Fatalf("port count = %d, want %d", got, test.portCount)
+			}
+			portStart, portEnd := response.Status.PortStart, response.Status.PortEnd
+			if test.portCount == 0 {
+				if portStart != 0 || portEnd != 0 {
+					t.Fatalf("port range = %d-%d, want 0-0", portStart, portEnd)
+				}
+			} else if portStart < 30000 || portEnd > 30020 || portEnd-portStart+1 != test.portCount {
+				t.Fatalf("port range = %d-%d, want %d ports in 30000-30020", portStart, portEnd, test.portCount)
 			}
 			if got, want := response.Spec.ProcessInstanceSpec.Args, test.wantArgs(response.Status.PortStart); !slices.Equal(got, want) {
 				t.Fatalf("process argv = %q, want %q", got, want)
