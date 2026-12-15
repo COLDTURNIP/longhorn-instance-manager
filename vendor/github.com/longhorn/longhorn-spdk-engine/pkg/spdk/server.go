@@ -40,8 +40,13 @@ type Server struct {
 	hotplugActive  atomic.Bool // use atomic.Bool to avoid data races across goroutines.
 
 	// ipFamily is immutable for the lifetime of the InstanceManager process.
-	// It controls address-family selection for every SPDK instance created by
-	// this server.
+	// It controls the address-family selection of the engines, replicas,
+	// shards, shard groups, and backups that this server creates, and of the
+	// local engine frontend address: the callback address of a replica add
+	// and the fallback target address of a create without a target. It also
+	// controls the family check of engine frontend target addresses. Backing
+	// images do not use it: they always use the unspecified family, because
+	// V2 backing images are no longer maintained (longhorn/longhorn#12237).
 	ipFamily commonnet.IPFamily
 
 	// replicaMapGen is bumped (under Lock) every time replicaMap is mutated
@@ -122,8 +127,8 @@ type Server struct {
 	newServiceClient ServiceClientFactory
 }
 
-func validatePersistedAddressFamily(address string, configured commonnet.IPFamily) error {
-	if address == "" {
+func validateAddressFamily(address string, configured commonnet.IPFamily) error {
+	if address == "" || configured == commonnet.IPFamilyUnspecified {
 		return nil
 	}
 
@@ -131,7 +136,7 @@ func validatePersistedAddressFamily(address string, configured commonnet.IPFamil
 	if err != nil {
 		return err
 	}
-	if configured != commonnet.IPFamilyUnspecified && family != configured {
+	if family != configured {
 		return fmt.Errorf("IP family %q does not match configured family %q", family, configured)
 	}
 	return nil
@@ -143,6 +148,7 @@ func NewServer(ctx context.Context, portStart, portEnd int32, ipFamily commonnet
 	if err != nil {
 		return nil, err
 	}
+	logrus.Infof("SPDK server uses IP family %q", ipFamily)
 	if newServiceClient == nil {
 		newServiceClient = GetServiceClient
 	}
@@ -340,7 +346,7 @@ func (s *Server) verify() (err error) {
 	// rebuildCachedLvolObjects makes SPDK JSON-RPC calls that may block
 	// for a long time (e.g. when spdk_tgt is busy with blobstore
 	// recovery during DiskCreate).  Run it WITHOUT the server lock so
-	// that gRPC handlers (EngineGet, EngineFrontendCreate, ...) are not
+	// that gRPC handlers (EngineGet, EngineFrontendCreate, …) are not
 	// starved.
 	if err = s.rebuildCachedLvolObjects(state); err != nil {
 		return err
@@ -509,6 +515,44 @@ func (s *Server) rebuildCachedLvolObjects(state *verifyState) error {
 	}
 	lvsUUIDNameMap := buildLvsUUIDNameMap(lvsList)
 
+	s.addUncachedLvolObjects(state, bdevLvolMap, lvsUUIDNameMap)
+
+	// Remove replicas from the cache if their lvol bdevs are gone.
+	for replicaName, r := range state.replicaMap {
+		// Try the best to avoid eliminating broken replicas or rebuilding replicas
+		if bdevLvolMap[r.Name] == nil {
+			if r.IsRebuilding() {
+				continue
+			}
+			noReplicaLvol := true
+			for lvolName := range bdevLvolMap {
+				if IsReplicaLvol(r.Name, lvolName) {
+					noReplicaLvol = false
+					break
+				}
+			}
+			if noReplicaLvol {
+				delete(state.replicaMap, replicaName)
+				delete(state.replicaMapForSync, replicaName)
+			}
+		}
+	}
+
+	// Remove shards from the cache if their lvol bdevs are gone.
+	for shardName, shard := range state.shardMap {
+		if bdevLvolMap[shard.LvolName] == nil {
+			delete(state.shardMap, shardName)
+			delete(state.shardMapForSync, shardName)
+		}
+	}
+
+	return nil
+}
+
+// addUncachedLvolObjects adds cache records for the replica, shard, and backing
+// image lvols in bdevLvolMap that state does not have yet. Only the backing
+// image records use state.spdkClient.
+func (s *Server) addUncachedLvolObjects(state *verifyState, bdevLvolMap map[string]*spdktypes.BdevInfo, lvsUUIDNameMap map[string]string) {
 	// Detect if the lvol bdev is an uncached replica or backing image.
 	for lvolName, bdevLvol := range bdevLvolMap {
 		if bdevLvol.DriverSpecific.Lvol.Snapshot && !types.IsBackingImageSnapLvolName(lvolName) {
@@ -579,15 +623,13 @@ func (s *Server) rebuildCachedLvolObjects(state *verifyState) error {
 			lvsUUID := bdevLvol.DriverSpecific.Lvol.LvolStoreUUID
 			specSize := bdevLvol.NumBlocks * uint64(bdevLvol.BlockSize)
 			actualSize := bdevLvol.DriverSpecific.Lvol.NumAllocatedClusters * uint64(defaultClusterSize)
-			state.replicaMap[lvolName] = newReplica(s.ctx, lvolName, lvsUUIDNameMap[lvsUUID], lvsUUID, specSize, true,
-				s.ipFamily, s.updateChs[types.InstanceTypeReplica], s.newServiceClient)
+			state.replicaMap[lvolName] = NewReplica(s.ctx, lvolName, lvsUUIDNameMap[lvsUUID], lvsUUID, specSize, true, s.ipFamily, s.updateChs[types.InstanceTypeReplica], s.newServiceClient)
 			state.replicaMapForSync[lvolName] = state.replicaMap[lvolName]
 			logrus.Infof("Detected one possible existing replica %s(%s) with disk %s(%s), spec size %d, actual size %d", bdevLvol.Aliases[0], bdevLvol.UUID, lvsUUIDNameMap[lvsUUID], lvsUUID, specSize, actualSize)
 		} else if volumeName, slotIndex, err := ParseShardLvolName(lvolName); err == nil {
 			lvsUUID := bdevLvol.DriverSpecific.Lvol.LvolStoreUUID
 			specSize := bdevLvol.NumBlocks * uint64(bdevLvol.BlockSize)
-			shard := newShard(volumeName, slotIndex, lvsUUIDNameMap[lvsUUID], lvsUUID, specSize, s.ipFamily,
-				s.updateChs[types.InstanceTypeShard])
+			shard := NewShard(volumeName, slotIndex, lvsUUIDNameMap[lvsUUID], lvsUUID, specSize, s.ipFamily, s.updateChs[types.InstanceTypeShard])
 			shard.UUID = bdevLvol.UUID
 			// Key by the external shard name (matches what clients send via
 			// Name); the on-disk lvolName is preserved on shard.LvolName.
@@ -596,37 +638,6 @@ func (s *Server) rebuildCachedLvolObjects(state *verifyState) error {
 			logrus.Infof("Detected one possible existing shard %s(%s) with lvstore %s(%s), spec size %d", bdevLvol.Aliases[0], bdevLvol.UUID, lvsUUIDNameMap[lvsUUID], lvsUUID, specSize)
 		}
 	}
-
-	// Remove replicas from the cache if their lvol bdevs are gone.
-	for replicaName, r := range state.replicaMap {
-		// Try the best to avoid eliminating broken replicas or rebuilding replicas
-		if bdevLvolMap[r.Name] == nil {
-			if r.IsRebuilding() {
-				continue
-			}
-			noReplicaLvol := true
-			for lvolName := range bdevLvolMap {
-				if IsReplicaLvol(r.Name, lvolName) {
-					noReplicaLvol = false
-					break
-				}
-			}
-			if noReplicaLvol {
-				delete(state.replicaMap, replicaName)
-				delete(state.replicaMapForSync, replicaName)
-			}
-		}
-	}
-
-	// Remove shards from the cache if their lvol bdevs are gone.
-	for shardName, shard := range state.shardMap {
-		if bdevLvolMap[shard.LvolName] == nil {
-			delete(state.shardMap, shardName)
-			delete(state.shardMapForSync, shardName)
-		}
-	}
-
-	return nil
 }
 
 func (s *Server) syncVerifiedObjects(state *verifyState) error {
@@ -763,7 +774,7 @@ func (s *Server) isLvsExist(lvsUUID, lvsName string) (bool, error) {
 		name = lvsName
 	}
 
-	lvsList, err := s.spdkClient.BdevLvolGetLvstore(name, uuid)
+	lvsList, err := serverBdevLvolGetLvstore(s.spdkClient, name, uuid)
 	if err != nil {
 		return false, err
 	}
@@ -777,12 +788,13 @@ func (s *Server) isLvsExist(lvsUUID, lvsName string) (bool, error) {
 
 func (s *Server) newReplica(req *spdkrpc.ReplicaCreateRequest) (*Replica, error) {
 	s.Lock()
-	defer s.Unlock()
+	defer func() {
+		s.Unlock()
+	}()
 
 	r, ok := s.replicaMap[req.Name]
 	if ok {
 		r.Lock()
-		defer r.Unlock()
 		if req.SpecSize != 0 {
 			r.SpecSize = req.SpecSize
 		}
@@ -792,6 +804,7 @@ func (s *Server) newReplica(req *spdkrpc.ReplicaCreateRequest) (*Replica, error)
 		if req.LvsUuid != "" {
 			r.LvsUUID = req.LvsUuid
 		}
+		r.Unlock()
 		return r, nil
 	}
 
@@ -802,8 +815,7 @@ func (s *Server) newReplica(req *spdkrpc.ReplicaCreateRequest) (*Replica, error)
 	if !exists {
 		return nil, fmt.Errorf("lvstore %v(%v) does not exist for replica %v creation", req.LvsName, req.LvsUuid, req.Name)
 	}
-	return newReplica(s.ctx, req.Name, req.LvsName, req.LvsUuid, req.SpecSize, true, s.ipFamily,
-		s.updateChs[types.InstanceTypeReplica], s.newServiceClient), nil
+	return NewReplica(s.ctx, req.Name, req.LvsName, req.LvsUuid, req.SpecSize, true, s.ipFamily, s.updateChs[types.InstanceTypeReplica], s.newServiceClient), nil
 }
 
 func (s *Server) getBackingImage(backingImageName, lvsUUID string) (backingImage *BackingImage, err error) {
@@ -1093,7 +1105,7 @@ func (s *Server) engineFrontendByVolumeName(volumeName string) *EngineFrontend {
 func toEngineFrontendCreateGRPCError(err error, format string, args ...any) error {
 	code := grpccodes.Internal
 
-	// Check sentinel errors first - they are the most specific indicators
+	// Check sentinel errors first — they are the most specific indicators
 	// of what went wrong and should take priority over any embedded gRPC
 	// status that might exist deeper in the error chain.
 	switch {
@@ -1207,7 +1219,7 @@ func (s *Server) recoverEngineFrontends(ctx context.Context) {
 			continue
 		}
 
-		// Check volume uniqueness - a concurrent frontend lifecycle RPC may
+		// Check volume uniqueness — a concurrent frontend lifecycle RPC may
 		// already have registered an in-memory frontend for this volume while
 		// we were loading records from disk. Skip recovery so we do not race
 		// that in-memory owner on the host. The on-disk record may already
@@ -1219,9 +1231,8 @@ func (s *Server) recoverEngineFrontends(ctx context.Context) {
 			continue
 		}
 
-		ef := newEngineFrontend(record.Name, record.EngineName, record.VolumeName,
-			record.Frontend, record.SpecSize, 0, 0, s.ipFamily,
-			s.updateChs[types.InstanceTypeEngineFrontend], s.newServiceClient)
+		ef := NewEngineFrontend(record.Name, record.EngineName, record.VolumeName,
+			record.Frontend, record.SpecSize, 0, 0, s.updateChs[types.InstanceTypeEngineFrontend], s.newServiceClient)
 		ef.NvmeTcpFrontend.NrIoQueues = record.NrIoQueues
 		ef.metadataDir = s.metadataDir
 		ef.VolumeNQN = record.VolumeNQN
@@ -1296,24 +1307,22 @@ func (s *Server) recoverEngineFrontends(ctx context.Context) {
 		// the same subsystem NQN derived from the volume name).
 		unlockVolumeHost := s.acquireVolumeHostLock(ef.VolumeName)
 
-		// Read spdkClient fresh each iteration - clientReconnect() can
+		// Read spdkClient fresh each iteration — clientReconnect() can
 		// replace s.spdkClient and close the old one concurrently.
 		s.RLock()
 		spdkClient := s.spdkClient
 		s.RUnlock()
-		if s.ipFamily != commonnet.IPFamilyUnspecified {
-			if err := validatePersistedAddressFamily(record.TargetIP, s.ipFamily); err != nil {
-				logrus.WithError(err).Warnf("Engine frontend %s for volume %s has persisted target address %q incompatible with configured IP family %q; recovery continues",
-					record.Name, record.VolumeName, record.TargetIP, s.ipFamily)
+		if err := validateAddressFamily(record.TargetIP, s.ipFamily); err != nil {
+			logrus.WithError(err).Warnf("Engine frontend %s for volume %s has persisted target address %q incompatible with configured IP family %q; recovery continues",
+				record.Name, record.VolumeName, record.TargetIP, s.ipFamily)
+		}
+		for _, path := range record.Paths {
+			if path == nil || path.TargetIP == record.TargetIP {
+				continue
 			}
-			for _, path := range record.Paths {
-				if path == nil || path.TargetIP == record.TargetIP {
-					continue
-				}
-				if err := validatePersistedAddressFamily(path.TargetIP, s.ipFamily); err != nil {
-					logrus.WithError(err).Warnf("Engine frontend %s for volume %s has persisted path address %q incompatible with configured IP family %q; recovery continues",
-						record.Name, record.VolumeName, path.TargetIP, s.ipFamily)
-				}
+			if err := validateAddressFamily(path.TargetIP, s.ipFamily); err != nil {
+				logrus.WithError(err).Warnf("Engine frontend %s for volume %s has persisted path address %q incompatible with configured IP family %q; recovery continues",
+					record.Name, record.VolumeName, path.TargetIP, s.ipFamily)
 			}
 		}
 
@@ -1346,7 +1355,7 @@ func (s *Server) recoverEngineFrontends(ctx context.Context) {
 			}
 			s.Unlock()
 		} else {
-			// Recovery succeeded - verify the ef was not superseded by a
+			// Recovery succeeded — verify the ef was not superseded by a
 			// concurrent EngineFrontendCreate while RecoverFromHost was running.
 			s.RLock()
 			current := s.engineFrontendMap[record.Name]
@@ -1358,7 +1367,7 @@ func (s *Server) recoverEngineFrontends(ctx context.Context) {
 				// whether metadataDir should be kept (pre-create eviction,
 				// where no new record exists yet) or cleared (post-create
 				// eviction with successful Create, where a new record was
-				// written). Respect that decision - do not override here.
+				// written). Respect that decision — do not override here.
 				if deleteErr := ef.Delete(spdkClient); deleteErr != nil {
 					logrus.WithError(deleteErr).Warnf("Failed to clean up superseded engine frontend %s", record.Name)
 				}

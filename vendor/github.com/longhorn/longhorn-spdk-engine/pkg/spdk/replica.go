@@ -56,6 +56,7 @@ type Replica struct {
 
 	ctx      context.Context
 	ipFamily commonnet.IPFamily
+
 	// Head should be the only writable lvol in the regular Replica lvol chain/map.
 	// And it is the last entry of ActiveChain if it is not nil.
 	Head *Lvol
@@ -301,13 +302,7 @@ func ServiceReplicaToProtoReplica(r *Replica) *spdkrpc.Replica {
 	return res
 }
 
-func NewReplica(ctx context.Context, replicaName, lvsName, lvsUUID string, specSize uint64, snapshotChecksumEnabled bool, updateCh chan interface{}, newServiceClient ServiceClientFactory) *Replica {
-	return newReplica(ctx, replicaName, lvsName, lvsUUID, specSize, snapshotChecksumEnabled,
-		commonnet.IPFamilyUnspecified, updateCh, newServiceClient)
-}
-
-func newReplica(ctx context.Context, replicaName, lvsName, lvsUUID string, specSize uint64, snapshotChecksumEnabled bool,
-	ipFamily commonnet.IPFamily, updateCh chan interface{}, newServiceClient ServiceClientFactory) *Replica {
+func NewReplica(ctx context.Context, replicaName, lvsName, lvsUUID string, specSize uint64, snapshotChecksumEnabled bool, ipFamily commonnet.IPFamily, updateCh chan interface{}, newServiceClient ServiceClientFactory) *Replica {
 	if newServiceClient == nil {
 		newServiceClient = GetServiceClient
 	}
@@ -327,11 +322,12 @@ func newReplica(ctx context.Context, replicaName, lvsName, lvsUUID string, specS
 	return &Replica{
 		ctx:      ctx,
 		ipFamily: ipFamily,
-		Name:     replicaName,
-		Alias:    spdktypes.GetLvolAlias(lvsName, replicaName),
-		LvsName:  lvsName,
-		LvsUUID:  lvsUUID,
-		Nqn:      helpertypes.GetNQN(replicaName),
+
+		Name:    replicaName,
+		Alias:   spdktypes.GetLvolAlias(lvsName, replicaName),
+		LvsName: lvsName,
+		LvsUUID: lvsUUID,
+		Nqn:     helpertypes.GetNQN(replicaName),
 
 		SpecSize: roundedSpecSize,
 		State:    types.InstanceStatePending,
