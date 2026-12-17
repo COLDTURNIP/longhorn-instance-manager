@@ -70,6 +70,10 @@ func StartCmd() *cli.Command {
 				Name:  "spdk-port-range",
 				Value: "20001-30000",
 			},
+			&cli.StringFlag{
+				Name:  "ip-family",
+				Usage: "select the IP family of the V2 data engine instance addresses (empty, ipv4, or ipv6)",
+			},
 			&cli.BoolFlag{
 				Name:  "spdk-enabled",
 				Usage: "enable SPDK support",
@@ -77,10 +81,6 @@ func StartCmd() *cli.Command {
 			&cli.BoolFlag{
 				Name:  "local-data-engine-enabled",
 				Usage: "enable the LVM-backed local data engine",
-			},
-			&cli.StringFlag{
-				Name:  "ip-family",
-				Usage: "select the IP family of the V2 data engine instance addresses (empty, ipv4, or ipv6)",
 			},
 		},
 		Action: func(_ context.Context, c *cli.Command) error {
@@ -276,7 +276,7 @@ func start(c *cli.Command) (err error) {
 
 	// Start spdk server
 	if spdkEnabled {
-		spdkGRPCServer, spdkGRPCListener, err := setupSPDKGRPCServer(ctx, spdkPortRange, addresses[types.SpdkGrpcService], serverTLSConfig, clientTLSConfig, ipFamily)
+		spdkGRPCServer, spdkGRPCListener, err := setupSPDKGRPCServer(ctx, spdkPortRange, ipFamily, addresses[types.SpdkGrpcService], serverTLSConfig, clientTLSConfig)
 		if err != nil {
 			logrus.WithError(err).Errorf("Failed to set up %s", types.SpdkGrpcService)
 			return err
@@ -415,7 +415,7 @@ func setupDiskGRPCServer(ctx context.Context, listen, spdkServiceAddress string,
 	return grpcServer, rpcListener, nil
 }
 
-func setupSPDKGRPCServer(ctx context.Context, portRange, listen string, serverTLSConfig, clientTLSConfig *tls.Config, ipFamily commonnet.IPFamily) (*grpc.Server, net.Listener, error) {
+func setupSPDKGRPCServer(ctx context.Context, portRange string, ipFamily commonnet.IPFamily, listen string, serverTLSConfig, clientTLSConfig *tls.Config) (*grpc.Server, net.Listener, error) {
 	portStart, portEnd, err := util.ParsePortRange(portRange)
 	if err != nil {
 		return nil, nil, err

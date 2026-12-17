@@ -61,8 +61,7 @@ const salvageConnectMaxRetries = 3
 type ShardGroup struct {
 	sync.RWMutex
 
-	ctx      context.Context
-	ipFamily commonnet.IPFamily
+	ctx context.Context
 
 	Name       string // typically equals VolumeName
 	VolumeName string
@@ -103,6 +102,8 @@ type ShardGroup struct {
 	Head        *api.Lvol
 	SnapshotMap map[string]*api.Lvol
 	ActualSize  uint64
+
+	ipFamily commonnet.IPFamily
 
 	IP   string
 	Port int32
@@ -145,7 +146,7 @@ func GetShardGroupLvsName(volumeName string) string {
 // torn in-band unmap bitmap on a recreate.
 func NewShardGroup(ctx context.Context, name, volumeName string, specSize uint64,
 	dataChunks, parityChunks, stripSizeKb uint32, shards map[string]*ShardEndpoint,
-	salvageRequested bool, ipFamily commonnet.IPFamily, updateCh chan interface{}) *ShardGroup {
+	ipFamily commonnet.IPFamily, salvageRequested bool, updateCh chan interface{}) *ShardGroup {
 
 	log := logrus.StandardLogger().WithFields(logrus.Fields{
 		"shardGroupName": name,
@@ -165,8 +166,7 @@ func NewShardGroup(ctx context.Context, name, volumeName string, specSize uint64
 	headLvolName := volumeName
 
 	return &ShardGroup{
-		ctx:      ctx,
-		ipFamily: ipFamily,
+		ctx: ctx,
 
 		Name:       name,
 		VolumeName: volumeName,
@@ -186,6 +186,8 @@ func NewShardGroup(ctx context.Context, name, volumeName string, specSize uint64
 		Nqn:          helpertypes.GetNQN(headLvolName),
 
 		SnapshotMap: map[string]*api.Lvol{},
+
+		ipFamily: ipFamily,
 
 		State: types.InstanceStatePending,
 

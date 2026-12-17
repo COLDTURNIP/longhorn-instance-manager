@@ -300,7 +300,7 @@ func TestSetupSPDKGRPCServer_WithTLS(t *testing.T) {
 	portRange := "18506-18507"
 	listen := "localhost:18506"
 
-	server, listener, err := setupSPDKGRPCServer(ctx, portRange, listen, tlsConfig, nil, commonnet.IPFamilyUnspecified)
+	server, listener, err := setupSPDKGRPCServer(ctx, portRange, commonnet.IPFamilyUnspecified, listen, tlsConfig, nil)
 
 	if err != nil {
 		t.Fatalf("setupSPDKGRPCServer should not return error with valid TLS config: %v", err)
