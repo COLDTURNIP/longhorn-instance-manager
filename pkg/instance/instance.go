@@ -15,8 +15,9 @@ import (
 	grpccodes "google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
-	lhLonghorn "github.com/longhorn/go-common-libs/longhorn"
 	"github.com/longhorn/go-lvm-helper/pkg/lvm"
+
+	lhLonghorn "github.com/longhorn/go-common-libs/longhorn"
 	spdkapi "github.com/longhorn/longhorn-spdk-engine/pkg/api"
 	spdkclient "github.com/longhorn/longhorn-spdk-engine/pkg/client"
 	rpc "github.com/longhorn/types/pkg/generated/imrpc"
@@ -78,9 +79,14 @@ type Server struct {
 	// watch, so the local ops report their own changes in-process.
 	localUpdateCh    chan interface{}
 	localBroadcaster *broadcaster.Broadcaster
+
+	// eraseEvents gets the events of the erase scanner of the disk server.
+	eraseEvents <-chan struct{}
 }
 
-func NewServer(ctx context.Context, logsDir, processManagerServiceAddress, spdkServiceAddress string, clientTLSConfig *tls.Config, v2DataEngineEnabled, localDataEngineEnabled bool) (*Server, error) {
+// NewServer creates the instance server. InstanceWatch sends a message for
+// each value of eraseEvents.
+func NewServer(ctx context.Context, logsDir, processManagerServiceAddress, spdkServiceAddress string, clientTLSConfig *tls.Config, v2DataEngineEnabled, localDataEngineEnabled bool, eraseEvents <-chan struct{}) (*Server, error) {
 	ops := map[rpc.DataEngine]InstanceOps{
 		rpc.DataEngine_DATA_ENGINE_V1: V1DataEngineInstanceOps{
 			processManagerServiceAddress: processManagerServiceAddress,
@@ -98,6 +104,7 @@ func NewServer(ctx context.Context, logsDir, processManagerServiceAddress, spdkS
 		localDataEngineEnabled: localDataEngineEnabled,
 		HealthChecker:          &GRPCHealthChecker{},
 		ops:                    ops,
+		eraseEvents:            eraseEvents,
 	}
 
 	// Register the local ops only in the local data engine instance manager so
@@ -862,6 +869,10 @@ func (s *Server) InstanceWatch(req *emptypb.Empty, srv rpc.InstanceService_Insta
 		})
 	}
 
+	g.Go(func() error {
+		return s.watchErase(ctx, notifyChan)
+	})
+
 	if err := g.Wait(); err != nil {
 		logrus.WithError(err).Error("Failed to watch instances")
 		return errors.Wrap(err, "failed to watch instances")
@@ -930,6 +941,20 @@ func (s *Server) watchLocal(ctx context.Context, notifyChan chan struct{}) error
 				logrus.Info("Stopped watching local data engine instances: update channel closed")
 				return nil
 			}
+			notifyChan <- struct{}{}
+		}
+	}
+}
+
+// watchErase forwards the events of the erase scanner to the watch stream.
+// All streams read one channel, so each event goes to one stream. The
+// manager has one stream for each instance manager.
+func (s *Server) watchErase(ctx context.Context, notifyChan chan struct{}) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.eraseEvents:
 			notifyChan <- struct{}{}
 		}
 	}

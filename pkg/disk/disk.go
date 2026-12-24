@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -14,9 +15,9 @@ import (
 	grpccodes "google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
+	"github.com/longhorn/go-lvm-helper/pkg/lvm"
 	"github.com/longhorn/longhorn-spdk-engine/pkg/api"
 
-	"github.com/longhorn/go-lvm-helper/pkg/lvm"
 	spdkclient "github.com/longhorn/longhorn-spdk-engine/pkg/client"
 	enginerpc "github.com/longhorn/types/pkg/generated/enginerpc"
 	rpc "github.com/longhorn/types/pkg/generated/imrpc"
@@ -58,9 +59,12 @@ type Server struct {
 
 	spdkServiceAddress string
 	ops                map[rpc.DiskType]DiskOps
+	eraseScanner       *eraseScanner
 }
 
-func NewServer(ctx context.Context, spdkEnabled bool, spdkServiceAddress string, tlsConfig *tls.Config, localDataEngineEnabled bool) (srv *Server, err error) {
+// NewServer creates the disk server. Its erase scanner sends a value to
+// eraseEvents when the erase state of a disk changes.
+func NewServer(ctx context.Context, spdkEnabled bool, spdkServiceAddress string, tlsConfig *tls.Config, localDataEngineEnabled bool, eraseEvents chan<- struct{}) (srv *Server, err error) {
 	var spdkClient *spdkclient.SPDKClient
 
 	if spdkEnabled {
@@ -98,6 +102,13 @@ func NewServer(ctx context.Context, spdkEnabled bool, spdkServiceAddress string,
 		spdkServiceAddress: spdkServiceAddress,
 		HealthChecker:      &GRPCHealthChecker{},
 		ops:                ops,
+		eraseScanner: &eraseScanner{
+			ctx:          ctx,
+			events:       eraseEvents,
+			kick:         make(chan struct{}, 1),
+			scanInterval: time.Minute,
+			idleTimeout:  5 * time.Minute,
+		},
 	}
 
 	go s.startMonitoring()
@@ -361,6 +372,23 @@ func (ops BlockDiskOps) DiskReplicaInstanceDelete(req *rpc.DiskReplicaInstanceDe
 func (ops LVMDiskOps) DiskReplicaInstanceDelete(req *rpc.DiskReplicaInstanceDeleteRequest) (*emptypb.Empty, error) {
 	// TODO: Remove a confirmed orphan replica LV after validating its VG UUID.
 	return nil, grpcstatus.Errorf(grpccodes.Unimplemented, "unsupported disk type %v", req.DiskType)
+}
+
+// DiskEraseStatus sets the filesystem disks that the erase scanner scans, and
+// returns the erase summary of each disk whose last scan succeeded. Each
+// disk path is the path in the instance manager container.
+func (s *Server) DiskEraseStatus(ctx context.Context, req *rpc.DiskEraseStatusRequest) (*rpc.DiskEraseStatusResponse, error) {
+	logrus.Tracef("Disk Server: Getting the erase status of %v disks", len(req.Disks))
+
+	for _, d := range req.Disks {
+		if d.DiskUuid == "" || !filepath.IsAbs(d.DiskPath) {
+			return nil, grpcstatus.Errorf(grpccodes.InvalidArgument, "disk UUID and absolute disk path are required, got UUID %q and path %q", d.DiskUuid, d.DiskPath)
+		}
+	}
+
+	return &rpc.DiskEraseStatusResponse{
+		Disks: s.eraseScanner.status(req.Disks),
+	}, nil
 }
 
 func (s *Server) MetricsGet(ctx context.Context, req *rpc.DiskGetRequest) (*rpc.DiskMetricsGetReply, error) {

@@ -87,7 +87,7 @@ func TestV1DataEngineInstanceOps_TLSConfigPropagation(t *testing.T) {
 	spdkServiceAddress := "localhost:8504"
 	tlsConfig := buildTestTLSConfig(t)
 
-	server, err := NewServer(ctx, logsDir, processManagerServiceAddress, spdkServiceAddress, tlsConfig, false, false)
+	server, err := NewServer(ctx, logsDir, processManagerServiceAddress, spdkServiceAddress, tlsConfig, false, false, nil)
 
 	if err != nil {
 		t.Fatalf("NewServer should succeed, but got error: %v", err)
@@ -119,7 +119,7 @@ func TestV2DataEngineInstanceOps_TLSConfigPropagation(t *testing.T) {
 	spdkServiceAddress := "localhost:8504"
 	tlsConfig := buildTestTLSConfig(t)
 
-	server, err := NewServer(ctx, logsDir, processManagerServiceAddress, spdkServiceAddress, tlsConfig, true, false)
+	server, err := NewServer(ctx, logsDir, processManagerServiceAddress, spdkServiceAddress, tlsConfig, true, false, nil)
 
 	if err != nil {
 		t.Fatalf("NewServer should succeed, but got error: %v", err)
@@ -150,7 +150,7 @@ func TestNewServer_WithoutTLS(t *testing.T) {
 	processManagerServiceAddress := "localhost:8500"
 	spdkServiceAddress := "localhost:8504"
 
-	server, err := NewServer(ctx, logsDir, processManagerServiceAddress, spdkServiceAddress, nil, false, false)
+	server, err := NewServer(ctx, logsDir, processManagerServiceAddress, spdkServiceAddress, nil, false, false, nil)
 
 	if err != nil {
 		t.Fatalf("NewServer should succeed without TLS, but got error: %v", err)
@@ -179,7 +179,7 @@ func TestNewServer_WithoutTLS(t *testing.T) {
 }
 
 func TestLocalDataEngineInstanceCreateRequiresSpec(t *testing.T) {
-	server, err := NewServer(context.Background(), t.TempDir(), "localhost:8500", "localhost:8504", nil, false, true)
+	server, err := NewServer(context.Background(), t.TempDir(), "localhost:8500", "localhost:8504", nil, false, true, nil)
 	if err != nil {
 		t.Fatalf("NewServer failed: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestLocalDataEngineInstanceCreateRequiresSpec(t *testing.T) {
 }
 
 func TestLocalDataEngineOpsAreGated(t *testing.T) {
-	server, err := NewServer(context.Background(), t.TempDir(), "localhost:8500", "localhost:8504", nil, false, false)
+	server, err := NewServer(context.Background(), t.TempDir(), "localhost:8500", "localhost:8504", nil, false, false, nil)
 	if err != nil {
 		t.Fatalf("NewServer failed: %v", err)
 	}
@@ -215,5 +215,30 @@ func TestLocalDataEngineOpsAreGated(t *testing.T) {
 	})
 	if status.Code(err) != codes.Unimplemented {
 		t.Fatalf("InstanceCreate local error code = %v, want %v: %v", status.Code(err), codes.Unimplemented, err)
+	}
+}
+
+func TestWatchEraseForwardsEvents(t *testing.T) {
+	eraseEvents := make(chan struct{}, 1)
+	server, err := NewServer(context.Background(), t.TempDir(), "localhost:8500", "localhost:8504", nil, false, false, eraseEvents)
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	notifyChan := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() { done <- server.watchErase(ctx, notifyChan) }()
+
+	eraseEvents <- struct{}{}
+	select {
+	case <-notifyChan:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watchErase did not forward the erase event")
+	}
+
+	cancel()
+	if err := <-done; err != context.Canceled {
+		t.Fatalf("watchErase error = %v, want %v", err, context.Canceled)
 	}
 }

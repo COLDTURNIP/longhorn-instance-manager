@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
-	_ "net/http/pprof" // for runtime profiling
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	_ "net/http/pprof" // for runtime profiling
 
 	"github.com/cockroachdb/errors"
 	"github.com/sirupsen/logrus"
@@ -26,8 +27,9 @@ import (
 
 	"k8s.io/mount-utils"
 
-	commonnet "github.com/longhorn/go-common-libs/net"
 	"github.com/longhorn/go-lvm-helper/pkg/lvm"
+
+	commonnet "github.com/longhorn/go-common-libs/net"
 	engineutil "github.com/longhorn/longhorn-engine/pkg/util"
 	spdk "github.com/longhorn/longhorn-spdk-engine/pkg/spdk"
 	spdkutil "github.com/longhorn/longhorn-spdk-engine/pkg/util"
@@ -224,8 +226,12 @@ func start(c *cli.Command) (err error) {
 
 	spdkClientAddr := toClientAddress(addresses[types.SpdkGrpcService])
 
+	// The erase scanner of the disk server sends its events to the instance
+	// watch streams. One buffered value is enough to start a poll.
+	eraseEvents := make(chan struct{}, 1)
+
 	// Start disk server
-	diskGRPCServer, diskGRPCListener, err := setupDiskGRPCServer(ctx, addresses[types.DiskGrpcService], spdkClientAddr, spdkEnabled, localDataEngineEnabled, serverTLSConfig, clientTLSConfig)
+	diskGRPCServer, diskGRPCListener, err := setupDiskGRPCServer(ctx, addresses[types.DiskGrpcService], spdkClientAddr, spdkEnabled, localDataEngineEnabled, serverTLSConfig, clientTLSConfig, eraseEvents)
 	if err != nil {
 		logrus.WithError(err).Errorf("Failed to setup %s", types.DiskGrpcService)
 		return err
@@ -236,7 +242,7 @@ func start(c *cli.Command) (err error) {
 	// Start instance server
 	instanceGRPCServer, instanceRPCListener, err := setupInstanceGRPCServer(ctx, logsDir,
 		addresses[types.InstanceGrpcService], toClientAddress(addresses[types.ProcessManagerGrpcService]),
-		spdkClientAddr, serverTLSConfig, clientTLSConfig, spdkEnabled, localDataEngineEnabled)
+		spdkClientAddr, serverTLSConfig, clientTLSConfig, spdkEnabled, localDataEngineEnabled, eraseEvents)
 	if err != nil {
 		logrus.WithError(err).Errorf("Failed to set up %s", types.InstanceGrpcService)
 		return err
@@ -380,8 +386,8 @@ func toClientAddress(serverAddr string) string {
 	return net.JoinHostPort(host, port)
 }
 
-func setupDiskGRPCServer(ctx context.Context, listen, spdkServiceAddress string, spdkEnabled, localDataEngineEnabled bool, serverTLSConfig, clientTLSConfig *tls.Config) (*grpc.Server, net.Listener, error) {
-	srv, err := disk.NewServer(ctx, spdkEnabled, spdkServiceAddress, clientTLSConfig, localDataEngineEnabled)
+func setupDiskGRPCServer(ctx context.Context, listen, spdkServiceAddress string, spdkEnabled, localDataEngineEnabled bool, serverTLSConfig, clientTLSConfig *tls.Config, eraseEvents chan<- struct{}) (*grpc.Server, net.Listener, error) {
+	srv, err := disk.NewServer(ctx, spdkEnabled, spdkServiceAddress, clientTLSConfig, localDataEngineEnabled, eraseEvents)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -482,8 +488,8 @@ func setupProcessManagerGRPCServer(ctx context.Context, portRange, logsDir, list
 	return srv, grpcServer, grpcListener, nil
 }
 
-func setupInstanceGRPCServer(ctx context.Context, logsDir, listen, processManagerServiceAddress, spdkServiceAddress string, serverTLSConfig, clientTLSConfig *tls.Config, spdkEnabled, localDataEngineEnabled bool) (*grpc.Server, net.Listener, error) {
-	srv, err := instance.NewServer(ctx, logsDir, processManagerServiceAddress, spdkServiceAddress, clientTLSConfig, spdkEnabled, localDataEngineEnabled)
+func setupInstanceGRPCServer(ctx context.Context, logsDir, listen, processManagerServiceAddress, spdkServiceAddress string, serverTLSConfig, clientTLSConfig *tls.Config, spdkEnabled, localDataEngineEnabled bool, eraseEvents <-chan struct{}) (*grpc.Server, net.Listener, error) {
+	srv, err := instance.NewServer(ctx, logsDir, processManagerServiceAddress, spdkServiceAddress, clientTLSConfig, spdkEnabled, localDataEngineEnabled, eraseEvents)
 	if err != nil {
 		return nil, nil, err
 	}

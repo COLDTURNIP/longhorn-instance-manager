@@ -299,6 +299,23 @@ func (c *DiskServiceClient) DiskReplicaInstanceDelete(diskType, diskName, diskUU
 	return err
 }
 
+// DiskEraseStatus sets the filesystem disks that the erase scanner scans, and
+// returns the erase summary of each disk that has one, keyed by disk UUID.
+// Each disk path is the path in the instance manager container.
+func (c *DiskServiceClient) DiskEraseStatus(disks []*rpc.DiskEraseDisk) (map[string]*rpc.DiskEraseDiskStatus, error) {
+	client := c.getDiskServiceClient()
+	ctx, cancel := context.WithTimeout(context.Background(), types.GRPCServiceTimeout)
+	defer cancel()
+
+	resp, err := client.DiskEraseStatus(ctx, &rpc.DiskEraseStatusRequest{
+		Disks: disks,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.Disks, nil
+}
+
 // VersionGet returns the disk service version.
 func (c *DiskServiceClient) VersionGet() (*meta.DiskServiceVersionOutput, error) {
 	client := c.getDiskServiceClient()
