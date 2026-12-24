@@ -27,6 +27,8 @@ const (
 	DiskService_DiskReplicaInstanceList_FullMethodName   = "/imrpc.DiskService/DiskReplicaInstanceList"
 	DiskService_DiskReplicaInstanceDelete_FullMethodName = "/imrpc.DiskService/DiskReplicaInstanceDelete"
 	DiskService_MetricsGet_FullMethodName                = "/imrpc.DiskService/MetricsGet"
+	DiskService_DiskEraseStatus_FullMethodName           = "/imrpc.DiskService/DiskEraseStatus"
+	DiskService_DiskEraseItemStart_FullMethodName        = "/imrpc.DiskService/DiskEraseItemStart"
 	DiskService_VersionGet_FullMethodName                = "/imrpc.DiskService/VersionGet"
 )
 
@@ -41,6 +43,8 @@ type DiskServiceClient interface {
 	DiskReplicaInstanceList(ctx context.Context, in *DiskReplicaInstanceListRequest, opts ...grpc.CallOption) (*DiskReplicaInstanceListResponse, error)
 	DiskReplicaInstanceDelete(ctx context.Context, in *DiskReplicaInstanceDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	MetricsGet(ctx context.Context, in *DiskGetRequest, opts ...grpc.CallOption) (*DiskMetricsGetReply, error)
+	DiskEraseStatus(ctx context.Context, in *DiskEraseStatusRequest, opts ...grpc.CallOption) (*DiskEraseStatusResponse, error)
+	DiskEraseItemStart(ctx context.Context, in *DiskEraseItemStartRequest, opts ...grpc.CallOption) (*DiskEraseItemStartResponse, error)
 	VersionGet(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*DiskVersionResponse, error)
 }
 
@@ -115,6 +119,24 @@ func (c *diskServiceClient) MetricsGet(ctx context.Context, in *DiskGetRequest, 
 	return out, nil
 }
 
+func (c *diskServiceClient) DiskEraseStatus(ctx context.Context, in *DiskEraseStatusRequest, opts ...grpc.CallOption) (*DiskEraseStatusResponse, error) {
+	out := new(DiskEraseStatusResponse)
+	err := c.cc.Invoke(ctx, DiskService_DiskEraseStatus_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *diskServiceClient) DiskEraseItemStart(ctx context.Context, in *DiskEraseItemStartRequest, opts ...grpc.CallOption) (*DiskEraseItemStartResponse, error) {
+	out := new(DiskEraseItemStartResponse)
+	err := c.cc.Invoke(ctx, DiskService_DiskEraseItemStart_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *diskServiceClient) VersionGet(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*DiskVersionResponse, error) {
 	out := new(DiskVersionResponse)
 	err := c.cc.Invoke(ctx, DiskService_VersionGet_FullMethodName, in, out, opts...)
@@ -135,6 +157,8 @@ type DiskServiceServer interface {
 	DiskReplicaInstanceList(context.Context, *DiskReplicaInstanceListRequest) (*DiskReplicaInstanceListResponse, error)
 	DiskReplicaInstanceDelete(context.Context, *DiskReplicaInstanceDeleteRequest) (*emptypb.Empty, error)
 	MetricsGet(context.Context, *DiskGetRequest) (*DiskMetricsGetReply, error)
+	DiskEraseStatus(context.Context, *DiskEraseStatusRequest) (*DiskEraseStatusResponse, error)
+	DiskEraseItemStart(context.Context, *DiskEraseItemStartRequest) (*DiskEraseItemStartResponse, error)
 	VersionGet(context.Context, *emptypb.Empty) (*DiskVersionResponse, error)
 	mustEmbedUnimplementedDiskServiceServer()
 }
@@ -163,6 +187,12 @@ func (UnimplementedDiskServiceServer) DiskReplicaInstanceDelete(context.Context,
 }
 func (UnimplementedDiskServiceServer) MetricsGet(context.Context, *DiskGetRequest) (*DiskMetricsGetReply, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method MetricsGet not implemented")
+}
+func (UnimplementedDiskServiceServer) DiskEraseStatus(context.Context, *DiskEraseStatusRequest) (*DiskEraseStatusResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DiskEraseStatus not implemented")
+}
+func (UnimplementedDiskServiceServer) DiskEraseItemStart(context.Context, *DiskEraseItemStartRequest) (*DiskEraseItemStartResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DiskEraseItemStart not implemented")
 }
 func (UnimplementedDiskServiceServer) VersionGet(context.Context, *emptypb.Empty) (*DiskVersionResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method VersionGet not implemented")
@@ -306,6 +336,42 @@ func _DiskService_MetricsGet_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DiskService_DiskEraseStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DiskEraseStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DiskServiceServer).DiskEraseStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DiskService_DiskEraseStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DiskServiceServer).DiskEraseStatus(ctx, req.(*DiskEraseStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DiskService_DiskEraseItemStart_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DiskEraseItemStartRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DiskServiceServer).DiskEraseItemStart(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DiskService_DiskEraseItemStart_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DiskServiceServer).DiskEraseItemStart(ctx, req.(*DiskEraseItemStartRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _DiskService_VersionGet_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(emptypb.Empty)
 	if err := dec(in); err != nil {
@@ -358,6 +424,14 @@ var DiskService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "MetricsGet",
 			Handler:    _DiskService_MetricsGet_Handler,
+		},
+		{
+			MethodName: "DiskEraseStatus",
+			Handler:    _DiskService_DiskEraseStatus_Handler,
+		},
+		{
+			MethodName: "DiskEraseItemStart",
+			Handler:    _DiskService_DiskEraseItemStart_Handler,
 		},
 		{
 			MethodName: "VersionGet",
