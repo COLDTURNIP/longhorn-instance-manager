@@ -955,7 +955,11 @@ func (s *Server) watchErase(ctx context.Context, notifyChan chan struct{}) error
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-s.eraseEvents:
-			notifyChan <- struct{}{}
+			select {
+			case notifyChan <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 }

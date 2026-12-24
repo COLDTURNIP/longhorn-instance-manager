@@ -316,6 +316,26 @@ func (c *DiskServiceClient) DiskEraseStatus(disks []*rpc.DiskEraseDisk) (map[str
 	return resp.Disks, nil
 }
 
+// DiskEraseItemStart asks the eraser to overwrite and remove an erase item
+// of a filesystem disk, for example a ready item of the last
+// DiskEraseStatus answer. The disk path is the path in the instance manager
+// container.
+func (c *DiskServiceClient) DiskEraseItemStart(diskUUID, diskPath, item string) (rpc.DiskEraseItemStartResult, error) {
+	client := c.getDiskServiceClient()
+	ctx, cancel := context.WithTimeout(context.Background(), types.GRPCServiceTimeout)
+	defer cancel()
+
+	resp, err := client.DiskEraseItemStart(ctx, &rpc.DiskEraseItemStartRequest{
+		DiskUuid: diskUUID,
+		DiskPath: diskPath,
+		Item:     item,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return resp.Result, nil
+}
+
 // VersionGet returns the disk service version.
 func (c *DiskServiceClient) VersionGet() (*meta.DiskServiceVersionOutput, error) {
 	client := c.getDiskServiceClient()

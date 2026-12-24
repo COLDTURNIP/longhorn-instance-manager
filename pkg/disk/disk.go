@@ -17,6 +17,7 @@ import (
 
 	"github.com/longhorn/go-lvm-helper/pkg/lvm"
 	"github.com/longhorn/longhorn-spdk-engine/pkg/api"
+	"github.com/longhorn/sparse-tools/sparse"
 
 	spdkclient "github.com/longhorn/longhorn-spdk-engine/pkg/client"
 	enginerpc "github.com/longhorn/types/pkg/generated/enginerpc"
@@ -60,6 +61,7 @@ type Server struct {
 	spdkServiceAddress string
 	ops                map[rpc.DiskType]DiskOps
 	eraseScanner       *eraseScanner
+	eraser             *eraser
 }
 
 // NewServer creates the disk server. Its erase scanner sends a value to
@@ -109,6 +111,13 @@ func NewServer(ctx context.Context, spdkEnabled bool, spdkServiceAddress string,
 			scanInterval: time.Minute,
 			idleTimeout:  5 * time.Minute,
 		},
+	}
+	s.eraser = &eraser{
+		ctx:        ctx,
+		scanner:    s.eraseScanner,
+		eraseFile:  sparse.EraseFile,
+		writeLease: takeWriteLease,
+		overwrites: map[string]*eraseOverwrite{},
 	}
 
 	go s.startMonitoring()
@@ -386,8 +395,23 @@ func (s *Server) DiskEraseStatus(ctx context.Context, req *rpc.DiskEraseStatusRe
 		}
 	}
 
-	return &rpc.DiskEraseStatusResponse{
-		Disks: s.eraseScanner.status(req.Disks),
+	disks := s.eraseScanner.status(req.Disks)
+	s.eraser.addCurrentFiles(disks)
+	return &rpc.DiskEraseStatusResponse{Disks: disks}, nil
+}
+
+// DiskEraseItemStart starts the overwrite of an erase item of a disk that
+// the last DiskEraseStatus request named. The item is its path relative to
+// the erase folder of the disk.
+func (s *Server) DiskEraseItemStart(ctx context.Context, req *rpc.DiskEraseItemStartRequest) (*rpc.DiskEraseItemStartResponse, error) {
+	logrus.Tracef("Disk Server: Starting the erase of item %v on disk %v", req.Item, req.DiskUuid)
+
+	if req.DiskUuid == "" || !filepath.IsAbs(req.DiskPath) || !filepath.IsLocal(req.Item) {
+		return nil, grpcstatus.Errorf(grpccodes.InvalidArgument, "disk UUID, absolute disk path, and local item path are required, got UUID %q, path %q, and item %q", req.DiskUuid, req.DiskPath, req.Item)
+	}
+
+	return &rpc.DiskEraseItemStartResponse{
+		Result: s.eraser.start(req.DiskUuid, req.DiskPath, req.Item),
 	}, nil
 }
 
