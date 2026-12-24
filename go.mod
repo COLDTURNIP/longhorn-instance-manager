@@ -142,3 +142,5 @@ require (
 )
 
 replace github.com/longhorn/types => github.com/COLDTURNIP/longhorn-types v0.0.0-20261224035412-e510ebf064e2
+
+replace github.com/longhorn/sparse-tools => github.com/COLDTURNIP/longhorn-sparse-tools v0.0.0-20261224041005-9d1ac2e7c020

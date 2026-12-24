@@ -368,3 +368,80 @@ func GetFiemapRegionExts(file FileIoProcessor, interval Interval, extCount int) 
 
 	return exts, nil
 }
+
+// EraseFile overwrites the written extents of the open file with zeros, in
+// chunks of 1 MiB or less, and does not change the descriptor of the caller.
+// It does not write holes or unwritten extents. The size of the file must be
+// a multiple of 4 KiB. EraseFile calls progress with the bytes written and the
+// total after FIEMAP and after each chunk. It stops when progress returns
+// false or ctx is canceled, and returns the bytes written and true only when
+// it wrote all extents. After a write error, it syncs the file and returns the
+// error with the bytes written. A sync error can also come after a stop.
+func EraseFile(ctx context.Context, file *os.File, progress func(written, total int64) bool) (int64, bool, error) {
+	fileIo, err := NewDirectFileIoProcessor(fmt.Sprintf("/proc/self/fd/%d", file.Fd()), os.O_WRONLY, 0)
+	if err != nil {
+		return 0, false, errors.Wrapf(err, "failed to open %v again for direct I/O", file.Name())
+	}
+	defer func() {
+		_ = fileIo.Close()
+	}()
+
+	size, err := fileIo.Size()
+	if err != nil {
+		return 0, false, errors.Wrapf(err, "failed to get the size of %v", file.Name())
+	}
+	// Known limit: the extents of the whole file are in memory at once.
+	exts, err := GetFiemapExtents(fileIo)
+	if err != nil {
+		return 0, false, errors.Wrapf(err, "failed to get the extents of %v", file.Name())
+	}
+
+	// Round each written extent out to 4 KiB, not past the end of the file,
+	// and merge the contiguous ones.
+	var intervals []Interval
+	for _, e := range exts {
+		if e.Flags&FIEMAP_EXTENT_UNWRITTEN != 0 {
+			continue
+		}
+		interval := Interval{
+			Begin: int64(e.Logical) / alignment * alignment,
+			End:   min((int64(e.Logical+e.Length)+alignment-1)/alignment*alignment, size),
+		}
+		if n := len(intervals); n > 0 && interval.Begin <= intervals[n-1].End {
+			intervals[n-1].End = max(intervals[n-1].End, interval.End)
+		} else if interval.Begin < interval.End {
+			intervals = append(intervals, interval)
+		}
+	}
+	var total int64
+	for _, interval := range intervals {
+		total += interval.Len()
+	}
+
+	const chunkSize = 1 << 20
+	zeros := AllocateAligned(chunkSize)
+	var written int64
+	stop := !progress(written, total)
+erase:
+	for _, interval := range intervals {
+		for offset := interval.Begin; offset < interval.End; {
+			if stop || ctx.Err() != nil {
+				break erase
+			}
+			n, err := fileIo.WriteAt(zeros[:min(chunkSize, interval.End-offset)], offset)
+			written += int64(n)
+			if err != nil {
+				return written, false, errors.Join(
+					errors.Wrapf(err, "failed to write zeros to %v at offset %v", file.Name(), offset),
+					errors.Wrapf(syscall.Fdatasync(int(fileIo.Fd())), "failed to sync %v", file.Name()))
+			}
+			offset += int64(n)
+			stop = !progress(written, total)
+		}
+	}
+
+	if err := syscall.Fdatasync(int(fileIo.Fd())); err != nil {
+		return written, false, errors.Wrapf(err, "failed to sync %v", file.Name())
+	}
+	return written, written == total, nil
+}

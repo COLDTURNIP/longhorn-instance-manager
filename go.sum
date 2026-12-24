@@ -14,6 +14,8 @@ github.com/Azure/azure-sdk-for-go/sdk/storage/internal v0.1.0 h1:X/bTwe0qpvmvPPu
 github.com/Azure/azure-sdk-for-go/sdk/storage/internal v0.1.0/go.mod h1:+kX7ahyFelQ42F3RScM2CFgHJljp0phc/FieKLYVpFI=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.8.0 h1:Nljr4q1GRA/5vCrMONS+g4u4LRHNgOXVSh3O43J2CnI=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.8.0/go.mod h1:Y33QHnf0FfdVewFFISOGe20mkZbxX4H839o955/PoeI=
+github.com/COLDTURNIP/longhorn-sparse-tools v0.0.0-20261224041005-9d1ac2e7c020 h1:hSZ5sWVdea8xsnIyMqODiokSmlKm3PvDvFTMMAdGXic=
+github.com/COLDTURNIP/longhorn-sparse-tools v0.0.0-20261224041005-9d1ac2e7c020/go.mod h1:d8l9nyC8No3PIfYHwZunnBj88y5M4sDM+h6uZyTtaNk=
 github.com/COLDTURNIP/longhorn-types v0.0.0-20261224035412-e510ebf064e2 h1:911gQXDTX2l8CU5g1VpcA3ObOB+s0UcZr89QlYcH5C0=
 github.com/COLDTURNIP/longhorn-types v0.0.0-20261224035412-e510ebf064e2/go.mod h1:icvY0ZaJ2bULZ21f8LDgWekEUy2AlyM87EvdoIANANU=
 github.com/RoaringBitmap/roaring v1.9.4 h1:yhEIoH4YezLYT04s1nHehNO64EKFTop/wBhxv2QzDdQ=
@@ -197,8 +199,6 @@ github.com/longhorn/longhorn-engine v1.14.0-dev-20261213.0.20261223000932-df10bb
 github.com/longhorn/longhorn-engine v1.14.0-dev-20261213.0.20261223000932-df10bb76958c/go.mod h1:SxtU0wT7aPFUcfgCHDBfUUX1mGPXG45WRkXUZLDG9f4=
 github.com/longhorn/longhorn-spdk-engine v1.14.0-dev-20261213.0.20261223000908-27b8fd6952ec h1:yjLfnZguHzg3//0TPcVyAGNTBZ+8nsSJKPhXhjNLvnE=
 github.com/longhorn/longhorn-spdk-engine v1.14.0-dev-20261213.0.20261223000908-27b8fd6952ec/go.mod h1:jUOZULJwKofEiIvDT2hXFG5w73hIURSi7PpOmuhwDwk=
-github.com/longhorn/sparse-tools v0.0.0-20261022004111-a7caacc40965 h1:082mjqY6STBnO4SEN7DBG+NubfUeyMlgwEQhOxC6T1o=
-github.com/longhorn/sparse-tools v0.0.0-20261022004111-a7caacc40965/go.mod h1:d8l9nyC8No3PIfYHwZunnBj88y5M4sDM+h6uZyTtaNk=
 github.com/matttproud/golang_protobuf_extensions v1.0.1/go.mod h1:D8He9yQNgCq6Z5Ld7szi9bcBfOoFv/3dc6xSMkL2PC0=
 github.com/minio/sio v0.5.1 h1:sqtImrnCSHbDqO/lVy3tfbsctHzfelDv3NbXWEVcWT8=
 github.com/minio/sio v0.5.1/go.mod h1:4ANoe4CCXqnt1FCiLM0+vlBUhhWZzVOhYCz0069KtFc=
