@@ -26,7 +26,8 @@ const (
 	testLvsUUIDB = "lvs-uuid-b"
 )
 
-// fakeSPDKServer returns Unimplemented for each SPDK call that it does not implement.
+var replicaOnA = &spdkrpc.Replica{Name: "r-1", LvsName: "disk-an1", LvsUuid: testLvsUUIDA}
+
 type fakeSPDKServer struct {
 	spdkrpc.UnimplementedSPDKServiceServer
 
@@ -102,8 +103,6 @@ func startFakeSPDKServer(t *testing.T, srv spdkrpc.SPDKServiceServer) *spdkclien
 }
 
 func TestBlockDiskOpsDiskReplicaInstanceDelete(t *testing.T) {
-	replicaOnA := &spdkrpc.Replica{Name: "r-1", LvsName: "disk-an1", LvsUuid: testLvsUUIDA}
-
 	tests := []struct {
 		name          string
 		replicaName   string
@@ -150,7 +149,6 @@ func TestBlockDiskOpsDiskReplicaInstanceDelete(t *testing.T) {
 			ops := BlockDiskOps{spdkClient: startFakeSPDKServer(t, srv)}
 
 			_, err := ops.DiskReplicaInstanceDelete(&rpc.DiskReplicaInstanceDeleteRequest{
-				DiskType:            rpc.DiskType_block,
 				DiskName:            "disk",
 				DiskUuid:            tt.diskUUID,
 				ReplciaInstanceName: tt.replicaName,
@@ -173,8 +171,6 @@ func TestBlockDiskOpsDiskReplicaInstanceDelete(t *testing.T) {
 }
 
 func TestServerDiskReplicaInstanceList(t *testing.T) {
-	replicaOnA := &spdkrpc.Replica{Name: "r-1", LvsName: "disk-an1", LvsUuid: testLvsUUIDA}
-
 	tests := []struct {
 		name           string
 		diskUUID       string
@@ -236,7 +232,7 @@ func TestServerDiskReplicaInstanceList(t *testing.T) {
 			if err != nil {
 				return
 			}
-			got := slices.Sorted(maps.Keys(resp.ReplicaInstances))
+			got := slices.Collect(maps.Keys(resp.ReplicaInstances))
 			if !slices.Equal(got, tt.wantReplicas) {
 				t.Errorf("got replicas %v, want %v", got, tt.wantReplicas)
 			}
