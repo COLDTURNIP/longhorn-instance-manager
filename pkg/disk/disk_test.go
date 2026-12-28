@@ -1,0 +1,160 @@
+package disk
+
+import (
+	"context"
+	"net"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/cockroachdb/errors"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/emptypb"
+
+	grpccodes "google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
+
+	spdkclient "github.com/longhorn/longhorn-spdk-engine/pkg/client"
+	rpc "github.com/longhorn/types/pkg/generated/imrpc"
+	spdkrpc "github.com/longhorn/types/pkg/generated/spdkrpc"
+)
+
+const (
+	testLvsUUIDA = "lvs-uuid-a"
+	testLvsUUIDB = "lvs-uuid-b"
+)
+
+// fakeSPDKServer returns Unimplemented for each SPDK call that it does not implement.
+type fakeSPDKServer struct {
+	spdkrpc.UnimplementedSPDKServiceServer
+
+	replicas      map[string]*spdkrpc.Replica
+	replicaGetErr error
+
+	mu          sync.Mutex
+	deleteCalls []string
+}
+
+func (s *fakeSPDKServer) ReplicaGet(_ context.Context, req *spdkrpc.ReplicaGetRequest) (*spdkrpc.Replica, error) {
+	if s.replicaGetErr != nil {
+		return nil, s.replicaGetErr
+	}
+	r, ok := s.replicas[req.Name]
+	if !ok {
+		return nil, grpcstatus.Errorf(grpccodes.NotFound, "cannot find replica %v", req.Name)
+	}
+	return r, nil
+}
+
+func (s *fakeSPDKServer) ReplicaDelete(_ context.Context, req *spdkrpc.ReplicaDeleteRequest) (*emptypb.Empty, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleteCalls = append(s.deleteCalls, req.Name)
+	if !req.CleanupRequired {
+		return nil, grpcstatus.Errorf(grpccodes.InvalidArgument, "unexpected delete of replica %v without cleanup", req.Name)
+	}
+	return &emptypb.Empty{}, nil
+}
+
+// startFakeSPDKServer serves srv on a loopback port and returns a real SPDK client of it.
+func startFakeSPDKServer(t *testing.T, srv spdkrpc.SPDKServiceServer) *spdkclient.SPDKClient {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	s := grpc.NewServer()
+	spdkrpc.RegisterSPDKServiceServer(s, srv)
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- s.Serve(lis) }()
+	t.Cleanup(func() {
+		s.Stop()
+		// Serve returns ErrServerStopped when Stop runs first: a row that makes no SPDK call.
+		if err := <-serveErr; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			t.Errorf("serve: %v", err)
+		}
+	})
+
+	client, err := spdkclient.NewSPDKClient(lis.Addr().String())
+	if err != nil {
+		t.Fatalf("create SPDK client: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Errorf("close SPDK client: %v", err)
+		}
+	})
+	return client
+}
+
+func TestBlockDiskOpsDiskReplicaInstanceDelete(t *testing.T) {
+	replicaOnA := &spdkrpc.Replica{Name: "r-1", LvsName: "disk-an1", LvsUuid: testLvsUUIDA}
+
+	tests := []struct {
+		name          string
+		replicaName   string
+		diskUUID      string
+		replicaGetErr error
+		wantCode      grpccodes.Code
+		wantDeletes   []string
+	}{
+		{
+			name:        "replica on the requested disk is deleted",
+			replicaName: "r-1",
+			diskUUID:    testLvsUUIDA,
+			wantCode:    grpccodes.OK,
+			wantDeletes: []string{"r-1"},
+		},
+		{
+			name:        "replica on another disk is kept",
+			replicaName: "r-1",
+			diskUUID:    testLvsUUIDB,
+			wantCode:    grpccodes.NotFound,
+		},
+		{
+			// The SPDK client wraps the NotFound error of the server.
+			name:        "unknown replica",
+			replicaName: "r-unknown",
+			diskUUID:    testLvsUUIDA,
+			wantCode:    grpccodes.NotFound,
+		},
+		{
+			name:          "failed replica lookup",
+			replicaName:   "r-1",
+			diskUUID:      testLvsUUIDA,
+			replicaGetErr: grpcstatus.Error(grpccodes.Unavailable, "connection refused"),
+			wantCode:      grpccodes.Internal,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := &fakeSPDKServer{
+				replicas:      map[string]*spdkrpc.Replica{replicaOnA.Name: replicaOnA},
+				replicaGetErr: tt.replicaGetErr,
+			}
+			ops := BlockDiskOps{spdkClient: startFakeSPDKServer(t, srv)}
+
+			_, err := ops.DiskReplicaInstanceDelete(&rpc.DiskReplicaInstanceDeleteRequest{
+				DiskType:            rpc.DiskType_block,
+				DiskName:            "disk",
+				DiskUuid:            tt.diskUUID,
+				ReplciaInstanceName: tt.replicaName,
+			})
+
+			if code := grpcstatus.Code(err); code != tt.wantCode {
+				t.Fatalf("got code %v (%v), want %v", code, err, tt.wantCode)
+			}
+			// longhorn-manager treats a delete error as complete only when its text has "cannot find".
+			if tt.wantCode == grpccodes.NotFound && !strings.Contains(err.Error(), "cannot find") {
+				t.Errorf("NotFound error %q does not contain \"cannot find\"", err)
+			}
+			srv.mu.Lock()
+			defer srv.mu.Unlock()
+			if !slices.Equal(srv.deleteCalls, tt.wantDeletes) {
+				t.Errorf("got SPDK replica deletes %v, want %v", srv.deleteCalls, tt.wantDeletes)
+			}
+		})
+	}
+}

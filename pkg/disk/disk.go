@@ -14,9 +14,9 @@ import (
 	grpccodes "google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
+	"github.com/longhorn/go-lvm-helper/pkg/lvm"
 	"github.com/longhorn/longhorn-spdk-engine/pkg/api"
 
-	"github.com/longhorn/go-lvm-helper/pkg/lvm"
 	spdkclient "github.com/longhorn/longhorn-spdk-engine/pkg/client"
 	enginerpc "github.com/longhorn/types/pkg/generated/enginerpc"
 	rpc "github.com/longhorn/types/pkg/generated/imrpc"
@@ -351,7 +351,21 @@ func (ops FilesystemDiskOps) DiskReplicaInstanceDelete(req *rpc.DiskReplicaInsta
 }
 
 func (ops BlockDiskOps) DiskReplicaInstanceDelete(req *rpc.DiskReplicaInstanceDeleteRequest) (*emptypb.Empty, error) {
-	err := ops.spdkClient.ReplicaDelete(req.ReplciaInstanceName, true)
+	replica, err := ops.spdkClient.ReplicaGet(req.ReplciaInstanceName)
+	if err != nil {
+		if grpcstatus.Code(err) == grpccodes.NotFound {
+			return nil, grpcstatus.Error(grpccodes.NotFound, err.Error())
+		}
+		return nil, grpcstatus.Error(grpccodes.Internal, err.Error())
+	}
+	// SPDK deletes a replica by name on any lvstore, so a stale orphan of another
+	// disk can select this data. The check and the delete are not atomic.
+	if replica.LvsUUID != req.DiskUuid {
+		return nil, grpcstatus.Errorf(grpccodes.NotFound, "cannot find replica instance %v on disk %v with UUID %v: it is on lvstore %v with UUID %v",
+			req.ReplciaInstanceName, req.DiskName, req.DiskUuid, replica.LvsName, replica.LvsUUID)
+	}
+
+	err = ops.spdkClient.ReplicaDelete(req.ReplciaInstanceName, true)
 	if err != nil {
 		return nil, grpcstatus.Error(grpccodes.Internal, err.Error())
 	}
