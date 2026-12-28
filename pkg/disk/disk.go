@@ -305,12 +305,19 @@ func (ops FilesystemDiskOps) DiskReplicaInstanceList(req *rpc.DiskReplicaInstanc
 }
 
 func (ops BlockDiskOps) DiskReplicaInstanceList(req *rpc.DiskReplicaInstanceListRequest) (*rpc.DiskReplicaInstanceListResponse, error) {
+	if req.DiskUuid == "" {
+		return nil, grpcstatus.Error(grpccodes.InvalidArgument, "disk UUID is required")
+	}
 	replicas, err := ops.spdkClient.ReplicaList()
 	if err != nil {
 		return nil, grpcstatus.Error(grpccodes.Internal, err.Error())
 	}
 	instances := map[string]*rpc.ReplicaInstance{}
 	for name, replica := range replicas {
+		// SPDK lists the replicas of all lvstores.
+		if replica.LvsUUID != req.DiskUuid {
+			continue
+		}
 		instances[name] = replicaToReplicaInstance(replica)
 	}
 	return &rpc.DiskReplicaInstanceListResponse{

@@ -2,6 +2,7 @@ package disk
 
 import (
 	"context"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -29,11 +30,23 @@ const (
 type fakeSPDKServer struct {
 	spdkrpc.UnimplementedSPDKServiceServer
 
-	replicas      map[string]*spdkrpc.Replica
-	replicaGetErr error
+	replicas       map[string]*spdkrpc.Replica
+	replicaListErr error
+	replicaGetErr  error
 
 	mu          sync.Mutex
+	listCalls   int
 	deleteCalls []string
+}
+
+func (s *fakeSPDKServer) ReplicaList(context.Context, *emptypb.Empty) (*spdkrpc.ReplicaListResponse, error) {
+	s.mu.Lock()
+	s.listCalls++
+	s.mu.Unlock()
+	if s.replicaListErr != nil {
+		return nil, s.replicaListErr
+	}
+	return &spdkrpc.ReplicaListResponse{Replicas: s.replicas}, nil
 }
 
 func (s *fakeSPDKServer) ReplicaGet(_ context.Context, req *spdkrpc.ReplicaGetRequest) (*spdkrpc.Replica, error) {
@@ -154,6 +167,78 @@ func TestBlockDiskOpsDiskReplicaInstanceDelete(t *testing.T) {
 			defer srv.mu.Unlock()
 			if !slices.Equal(srv.deleteCalls, tt.wantDeletes) {
 				t.Errorf("got SPDK replica deletes %v, want %v", srv.deleteCalls, tt.wantDeletes)
+			}
+		})
+	}
+}
+
+func TestServerDiskReplicaInstanceList(t *testing.T) {
+	replicaOnA := &spdkrpc.Replica{Name: "r-1", LvsName: "disk-an1", LvsUuid: testLvsUUIDA}
+
+	tests := []struct {
+		name           string
+		diskUUID       string
+		replicaListErr error
+		wantCode       grpccodes.Code
+		wantReplicas   []string
+		wantListCalls  int
+	}{
+		{
+			name:     "empty disk UUID is rejected",
+			diskUUID: "",
+			wantCode: grpccodes.InvalidArgument,
+		},
+		{
+			name:          "replica on the requested disk is listed",
+			diskUUID:      testLvsUUIDA,
+			wantCode:      grpccodes.OK,
+			wantReplicas:  []string{"r-1"},
+			wantListCalls: 1,
+		},
+		{
+			name:          "replica on another disk is not listed",
+			diskUUID:      testLvsUUIDB,
+			wantCode:      grpccodes.OK,
+			wantListCalls: 1,
+		},
+		{
+			name:           "failed replica list",
+			diskUUID:       testLvsUUIDA,
+			replicaListErr: grpcstatus.Error(grpccodes.Unavailable, "connection refused"),
+			wantCode:       grpccodes.Internal,
+			wantListCalls:  1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := &fakeSPDKServer{
+				replicas:       map[string]*spdkrpc.Replica{replicaOnA.Name: replicaOnA},
+				replicaListErr: tt.replicaListErr,
+			}
+			s := &Server{ops: map[rpc.DiskType]DiskOps{rpc.DiskType_block: BlockDiskOps{spdkClient: startFakeSPDKServer(t, srv)}}}
+
+			resp, err := s.DiskReplicaInstanceList(context.Background(), &rpc.DiskReplicaInstanceListRequest{
+				DiskType: rpc.DiskType_block,
+				DiskName: "disk",
+				DiskUuid: tt.diskUUID,
+			})
+
+			if code := grpcstatus.Code(err); code != tt.wantCode {
+				t.Fatalf("got code %v (%v), want %v", code, err, tt.wantCode)
+			}
+			srv.mu.Lock()
+			listCalls := srv.listCalls
+			srv.mu.Unlock()
+			if listCalls != tt.wantListCalls {
+				t.Errorf("got %d SPDK replica list calls, want %d", listCalls, tt.wantListCalls)
+			}
+			if err != nil {
+				return
+			}
+			got := slices.Sorted(maps.Keys(resp.ReplicaInstances))
+			if !slices.Equal(got, tt.wantReplicas) {
+				t.Errorf("got replicas %v, want %v", got, tt.wantReplicas)
 			}
 		})
 	}
