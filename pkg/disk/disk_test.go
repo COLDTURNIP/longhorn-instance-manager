@@ -24,9 +24,13 @@ import (
 const (
 	testLvsUUIDA = "lvs-uuid-a"
 	testLvsUUIDB = "lvs-uuid-b"
+	testLvsUUIDC = "lvs-uuid-c"
 )
 
-var replicaOnA = &spdkrpc.Replica{Name: "r-1", LvsName: "disk-an1", LvsUuid: testLvsUUIDA}
+var (
+	replicaOnA = &spdkrpc.Replica{Name: "r-1", LvsName: "disk-an1", LvsUuid: testLvsUUIDA}
+	replicaOnB = &spdkrpc.Replica{Name: "r-2", LvsName: "disk-bn1", LvsUuid: testLvsUUIDB}
+)
 
 type fakeSPDKServer struct {
 	spdkrpc.UnimplementedSPDKServiceServer
@@ -185,15 +189,22 @@ func TestServerDiskReplicaInstanceList(t *testing.T) {
 			wantCode: grpccodes.InvalidArgument,
 		},
 		{
-			name:          "replica on the requested disk is listed",
+			name:          "only the replica on disk A is listed",
 			diskUUID:      testLvsUUIDA,
 			wantCode:      grpccodes.OK,
 			wantReplicas:  []string{"r-1"},
 			wantListCalls: 1,
 		},
 		{
-			name:          "replica on another disk is not listed",
+			name:          "only the replica on disk B is listed",
 			diskUUID:      testLvsUUIDB,
+			wantCode:      grpccodes.OK,
+			wantReplicas:  []string{"r-2"},
+			wantListCalls: 1,
+		},
+		{
+			name:          "disk with no replica",
+			diskUUID:      testLvsUUIDC,
 			wantCode:      grpccodes.OK,
 			wantListCalls: 1,
 		},
@@ -209,7 +220,7 @@ func TestServerDiskReplicaInstanceList(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := &fakeSPDKServer{
-				replicas:       map[string]*spdkrpc.Replica{replicaOnA.Name: replicaOnA},
+				replicas:       map[string]*spdkrpc.Replica{replicaOnA.Name: replicaOnA, replicaOnB.Name: replicaOnB},
 				replicaListErr: tt.replicaListErr,
 			}
 			s := &Server{ops: map[rpc.DiskType]DiskOps{rpc.DiskType_block: BlockDiskOps{spdkClient: startFakeSPDKServer(t, srv)}}}
